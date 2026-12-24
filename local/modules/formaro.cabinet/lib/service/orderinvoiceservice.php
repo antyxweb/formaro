@@ -2,8 +2,6 @@
 
 namespace Formaro\Cabinet\Service;
 
-use Bitrix\Main\Loader;
-use CSaleTfpdf;
 use Formaro\Cabinet\Settings\MarketplaceRequisites;
 
 /**
@@ -23,8 +21,8 @@ use Formaro\Cabinet\Settings\MarketplaceRequisites;
  * INVOICE_DAYS рабочих дня) и что доставку заказчик оплачивает
  * транспортной компании.
  *
- * PDF — генератором модуля «Интернет-магазин» (tFPDF, sale/general/pdf.php)
- * со шрифтом PT Sans из /bitrix/fonts/ (кириллица).
+ * PDF — встроенной библиотекой tFPDF (vendor/tfpdf/tfpdf.php) со шрифтом
+ * PT Sans из /bitrix/fonts/ (кириллица), без зависимости от модуля sale.
  */
 class OrderInvoiceService
 {
@@ -37,10 +35,10 @@ class OrderInvoiceService
     /** @return string содержимое PDF */
     public static function pdf(array $order): string
     {
-        if (!Loader::includeModule('sale')) {
-            throw new \RuntimeException('Модуль sale не установлен');
+        if (!defined('FPDF_FONTPATH')) {
+            define('FPDF_FONTPATH', $_SERVER['DOCUMENT_ROOT'] . '/bitrix/fonts/');
         }
-        require_once $_SERVER['DOCUMENT_ROOT'] . '/bitrix/modules/sale/general/pdf.php';
+        require_once dirname(__DIR__, 2) . '/vendor/tfpdf/tfpdf.php';
 
         return (new self())->render($order);
     }
@@ -50,7 +48,7 @@ class OrderInvoiceService
         $legal = MarketplaceRequisites::get();
         $sellerName = $legal['name_full'] ?: $legal['name_short'];
 
-        $this->pdf = new CSaleTfpdf('P', 'mm', 'A4');
+        $this->pdf = new \tFPDF('P', 'mm', 'A4');
         $pdf = $this->pdf;
         $pdf->AddFont('Font', '', 'pt_sans-regular.ttf', true);
         $pdf->AddFont('Font', 'B', 'pt_sans-bold.ttf', true);
@@ -97,7 +95,7 @@ class OrderInvoiceService
         $pdf->SetFont('Font', '', 10);
         $pdf->MultiCell(self::WIDTH, 5, 'Всего наименований ' . $count . ', на сумму ' . $this->money($order['total']) . ' руб.');
         $pdf->SetFont('Font', 'B', 10);
-        $pdf->MultiCell(self::WIDTH, 5, Number2Word_Rus((float)$order['total']));
+        $pdf->MultiCell(self::WIDTH, 5, $this->sumInWords((float)$order['total']));
         $pdf->Ln(2);
         $pdf->SetFont('Font', '', 9);
         $pdf->MultiCell(self::WIDTH, 4.5, 'Счёт действителен в течение ' . OrderInvoiceFlowService::INVOICE_DAYS . '-х рабочих дней — до ' . date('d.m.Y', $due) . ' г. В случае неоплаты счёт аннулируется.');
@@ -194,7 +192,7 @@ class OrderInvoiceService
             }
             $lines = $this->wrap($name, $cols[1][1] - 3); // минус внутренние поля Cell
             $h = max(1, count($lines)) * 4.5 + 1.5;
-            if ($pdf->GetY() + $h > $pdf->GetPageHeight() - self::MARGIN) {
+            if ($pdf->GetY() + $h > $pdf->h - self::MARGIN) {
                 $pdf->AddPage();
             }
             $qty = (int)($item['qty'] ?? 0);
@@ -282,5 +280,87 @@ class OrderInvoiceService
     private function fit(string $text, float $width, int $maxLines): string
     {
         return implode("\n", array_slice($this->wrap($text, $width), 0, $maxLines + 1));
+    }
+
+    /** Сумма прописью в рублях и копейках на русском (замена Number2Word_Rus из sale). */
+    private function sumInWords(float $amount): string
+    {
+        $totalKopecks = (int)round(abs($amount) * 100);
+        $rub = intdiv($totalKopecks, 100);
+        $kop = $totalKopecks % 100;
+
+        $hundreds = ['', 'сто', 'двести', 'триста', 'четыреста', 'пятьсот', 'шестьсот', 'семьсот', 'восемьсот', 'девятьсот'];
+        $tens = ['', '', 'двадцать', 'тридцать', 'сорок', 'пятьдесят', 'шестьдесят', 'семьдесят', 'восемьдесят', 'девяносто'];
+        $teens = ['десять', 'одиннадцать', 'двенадцать', 'тринадцать', 'четырнадцать', 'пятнадцать', 'шестнадцать', 'семнадцать', 'восемнадцать', 'девятнадцать'];
+        $onesMale = ['', 'один', 'два', 'три', 'четыре', 'пять', 'шесть', 'семь', 'восемь', 'девять'];
+        $onesFemale = ['', 'одна', 'две', 'три', 'четыре', 'пять', 'шесть', 'семь', 'восемь', 'девять'];
+        $groups = [
+            0 => [false, '', '', ''],
+            1 => [true, 'тысяча', 'тысячи', 'тысяч'],
+            2 => [false, 'миллион', 'миллиона', 'миллионов'],
+            3 => [false, 'миллиард', 'миллиарда', 'миллиардов'],
+        ];
+
+        $parts = [];
+        if ($rub === 0) {
+            $parts[] = 'ноль';
+        } else {
+            $triplets = [];
+            $n = $rub;
+            while ($n > 0) {
+                $triplets[] = $n % 1000;
+                $n = intdiv($n, 1000);
+            }
+            for ($g = count($triplets) - 1; $g >= 0; $g--) {
+                $v = $triplets[$g];
+                if ($v === 0) {
+                    continue;
+                }
+                [$isFemale, $f1, $f2, $f5] = $groups[$g] ?? [false, '', '', ''];
+                $h = intdiv($v, 100);
+                $d = intdiv($v % 100, 10);
+                $u = $v % 10;
+                if ($h > 0) {
+                    $parts[] = $hundreds[$h];
+                }
+                if ($d === 1) {
+                    $parts[] = $teens[$u];
+                } else {
+                    if ($d > 1) {
+                        $parts[] = $tens[$d];
+                    }
+                    if ($u > 0) {
+                        $parts[] = $isFemale ? $onesFemale[$u] : $onesMale[$u];
+                    }
+                }
+                if ($f1 !== '') {
+                    $parts[] = $this->morph($v, $f1, $f2, $f5);
+                }
+            }
+        }
+
+        $parts[] = $this->morph($rub, 'рубль', 'рубля', 'рублей');
+        $parts[] = sprintf('%02d %s', $kop, $this->morph($kop, 'копейка', 'копейки', 'копеек'));
+
+        $text = implode(' ', $parts);
+
+        return mb_strtoupper(mb_substr($text, 0, 1, 'UTF-8'), 'UTF-8') . mb_substr($text, 1, null, 'UTF-8');
+    }
+
+    private function morph(int $n, string $f1, string $f2, string $f5): string
+    {
+        $n = abs($n) % 100;
+        if ($n >= 11 && $n <= 19) {
+            return $f5;
+        }
+        $n %= 10;
+        if ($n === 1) {
+            return $f1;
+        }
+        if ($n >= 2 && $n <= 4) {
+            return $f2;
+        }
+
+        return $f5;
     }
 }

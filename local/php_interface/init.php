@@ -1,7 +1,4 @@
 <?php
-CModule::IncludeModule("form");
-CModule::IncludeModule("catalog");
-CModule::IncludeModule("sale");
 
 /**
  * обёртка для print_r() и var_dump()
